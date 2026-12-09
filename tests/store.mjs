@@ -121,4 +121,25 @@ const readRows = (file) => parseLines(readFileSync(file, 'utf8'))
   assert.equal(TAIL_BYTES, 262144)
 }
 
-console.log('[store] 全部通过（10 项）')
+// 11. clear() 前留 last-N 快照：覆盖式、不污染主文件、不影响没配快照的账本
+{
+  const file = newFile()
+  const snapshotFile = `${file}.last.jsonl`
+  const store = createJsonlStore({ file, snapshotFile, snapshotKeep: 2 })
+  for (let i = 1; i <= 5; i += 1) store.append({ i })
+  store.clear()
+  assert.equal(readFileSync(file, 'utf8'), '', '主文件应被清空')
+  assert.deepEqual(readRows(snapshotFile).map((r) => r.i), [4, 5], '快照应留最后 2 条')
+  // 覆盖式：再写再清，快照只反映这一次清空前的内容，不累加旧的
+  store.append({ i: 6 })
+  store.clear()
+  assert.deepEqual(readRows(snapshotFile).map((r) => r.i), [6], '快照应被覆盖，不累加')
+  // 没配 snapshotFile 的 store.clear() 行为不变（别的账本不受影响）
+  const plain = newFile()
+  const plainStore = createJsonlStore({ file: plain })
+  plainStore.append({ i: 1 })
+  plainStore.clear()
+  assert.equal(readFileSync(plain, 'utf8'), '')
+}
+
+console.log('[store] 全部通过（11 项）')

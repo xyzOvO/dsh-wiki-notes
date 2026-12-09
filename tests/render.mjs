@@ -102,6 +102,15 @@ const hit = (extra) => ({
   }],
 })
 
+ok('命中节带稳定序号时，面板显示 §N，截断提示可用 §N 取整节', () => {
+  const numbered = hit({
+    section: { title: '细节', number: 3, text: '甲'.repeat(120) + '…', chars: 2924, truncated: true },
+  })
+  const text = textOf('wiki_recall', numbered)
+  assert.match(text, /§3/, `面板没显示稳定序号：${text}`)
+  assert.match(text, /section：「3」/, `截断提示没给 §N 取节入口：${text}`)
+})
+
 ok('片段被截断时告诉模型去取整节', () => {
   const text = textOf('wiki_recall', hit())
   assert.match(text, /本节正文已截断/)

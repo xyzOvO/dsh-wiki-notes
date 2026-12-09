@@ -375,6 +375,64 @@ check('/check 指到文件时说清「不是目录」', String(notDir.json?.erro
   check('未配置库时给出配置指引', /还没配置知识库路径/.test(String(unconfigured.json?.error ?? '')), String(unconfigured.json?.error))
 }
 
+// 只读模式：配置写一律 403；只读查询与账本操作照常。
+// 独立实例 + 独立配置文件，避免污染上面的主实例。
+{
+  const roConfig = path.join(mkdtempSync(path.join(os.tmpdir(), 'wiki-notes-ro-')), 'wiki-notes.config.json')
+  writeFileSync(roConfig, JSON.stringify({ root: wiki }), 'utf8')
+  const prevCfg = process.env.DSH_WIKI_CONFIG
+  const prevRo = process.env.DSH_WIKI_READONLY
+  process.env.DSH_WIKI_CONFIG = roConfig
+  process.env.DSH_WIKI_READONLY = '1'
+  let roHandler = null
+  const roCtx = {
+    logger: { info() {}, warn() {} },
+    on() {},
+    webServer: { register: (definition) => { roHandler = definition.handler; return () => {} } },
+    tools: { register: () => () => {} },
+  }
+  try {
+    ;(await import(`../lib/index.js?ro=${Date.now()}`)).apply(roCtx, {})
+    const roCall = (method, route, rawBody) => new Promise((resolve, reject) => {
+      const req = new EventEmitter()
+      req.method = method
+      req.url = `/api/wiki-notes${route}`
+      req.headers = {}
+      const res = { statusCode: 0, setHeader() {}, end(body) {
+        let json = null
+        try { json = JSON.parse(body) } catch { /* 非 JSON */ }
+        resolve({ status: res.statusCode, json })
+      } }
+      roHandler(req, res).catch(reject)
+      if (rawBody !== undefined) req.emit('data', Buffer.from(rawBody, 'utf8'))
+      req.emit('end')
+    })
+    const before = readFileSync(roConfig, 'utf8')
+    for (const [label, route, body] of [
+      ['/save', '/save', JSON.stringify({ root: wiki })],
+      ['/prompt', '/prompt', JSON.stringify({ enabled: false })],
+      ['/topics', '/topics', JSON.stringify({ minCount: 9 })],
+      ['/calls/config', '/calls/config', JSON.stringify({ enabled: false })],
+    ]) {
+      const r = await roCall('POST', route, body)
+      check(`只读模式挡住 ${label} 的配置写`, r.status === 403, `status=${r.status} body=${JSON.stringify(r.json)}`)
+    }
+    check('只读模式写路由不动配置文件', readFileSync(roConfig, 'utf8') === before)
+    const roState = await roCall('GET', '/state')
+    check('只读模式下只读查询照常', roState.status === 200, String(roState.status))
+    check('/state 暴露只读状态', roState.json?.readOnly === true, JSON.stringify(roState.json?.readOnly))
+    const roSearch = await roCall('GET', `/search?q=${encodeURIComponent('测试')}`)
+    check('只读模式下检索照常', roSearch.status === 200, String(roSearch.status))
+    const roClear = await roCall('POST', '/calls/clear')
+    check('只读模式不挡账本清空', roClear.status === 200, String(roClear.status))
+  } finally {
+    if (prevCfg === undefined) delete process.env.DSH_WIKI_CONFIG
+    else process.env.DSH_WIKI_CONFIG = prevCfg
+    if (prevRo === undefined) delete process.env.DSH_WIKI_READONLY
+    else process.env.DSH_WIKI_READONLY = prevRo
+  }
+}
+
 rmSync(wiki, { recursive: true, force: true })
 if (existsSync(configFile)) rmSync(configFile, { force: true })
 
