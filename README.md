@@ -372,11 +372,11 @@ WIKI_ROOT="<仓库绝对路径>/examples/demo-wiki" node tools/verify-host.mjs -
 
 三条线分开看，别混成一个数字：
 
-- **对齐（parity）**：`tests/local/ab.mjs` 比的是「JS 引擎的前 5 是否覆盖 Python `search.py` 的前 5」；`tests/local/metrics.mjs` 比同一批槽位的集合与排序（Recall@5 / Top-1 一致率 / Jaccard），当硬门禁。两侧刻意保留少量已知分歧（疑问词剥离是有意改进、index 摘要 +8、类型层平局裁决），名单在本地 `tests/local/parity-exceptions.json`，**不入仓库**。
+- **对齐（parity）**：`tests/local/ab.mjs` 比的是「JS 引擎的前 5 是否覆盖 Python `search.py` 的前 5」；`tests/local/metrics.mjs` 比同一批槽位的集合与排序（Recall@5 / Top-1 一致率 / Jaccard），当硬门禁。两侧刻意保留少量已知分歧（疑问词剥离是有意改进、index 摘要 +8、类型层平局裁决、证据层级优先于分数），名单在本地 `tests/local/parity-exceptions.json`，**不入仓库**。
 - **质量（recall）**：`tests/local/recall.mjs` 跑人工标注的评测集，报 Recall@5 / Top-1 / MRR@5 并按标签分组。`queries.json` 里的 `floor` 与 `libraryFingerprint` 绑定：库内容变了要按规矩重导基线、把证据写进 `floorNote`，低于 floor 即 exit 2。评测集 `tests/local/queries.json` 含本机笔记主题，**不入仓库**；仓库里只有中性 6 条的 `queries.example.json`。
 - **性能**：基准数字随库规模与机器变化，用 `tools/probe.mjs` 在本机攒 hit@1 / hit@3 / Recall@5 的趋势 CSV；别把某一次读数写进文档当承诺。
 
-评分刻意朴素：标题全等 120 / 标题含 60 / 别名含 50 / 标签含 25 / 正文词频 ×3（封顶 36）/ index 摘要只在其它通道全 0 时补 8；同分再比类型层（综合 3 · 总览 3 / 概念·实体·对比 2 / 资料 1）→ 更新时间 → 码点序。四处经验细节：摘要分只补漏不抢位、同分用码点序（拼音序不可复现）、选节排除清单类与元讨论类小节、总览与综合同层（总览是全库唯一入口页，跨模块的词在它里面出现分量不同）。
+评分刻意朴素：标题全等 120 / 标题含 60 / 别名含 50 / 标签含 25 / 正文词频 ×3（封顶 36）/ index 摘要只在其它通道全 0 时补 8；**排序先比证据层级再比分数**——层级对齐检索 CLI 的 1 标题精确 > 2 别名精确 > 3 标题包含 > 4 别名包含 > 5 标签 > 6 正文（多词取最弱的一档），这是为了让「别名精确」的页压过「标题包含 + 正文高频」的高分页；层级相同才退回分数。同分再比类型层（综合 3 · 总览 3 / 概念·实体·对比 2 / 资料 1）→ 更新时间 → 码点序。多处经验细节：摘要分只补漏不抢位、同分用码点序（拼音序不可复现）、选节排除清单类与元讨论类小节、总览与综合同层（总览是全库唯一入口页，跨模块的词在它里面出现分量不同）。
 
 中文连写整句在 AND / OR 双双落空时会降级到**字面覆盖率兜底**（中文二字组 / 拉丁整词，覆盖率 ≥45% 才入选，`orFallback: true` 并在结果里说明），这是缓解不是语义检索；查询先做 NFKC 归一化并剥掉两端疑问词。
 
@@ -435,12 +435,13 @@ docs/契约-stage0/  知识网关的设计与验收记录
 examples/       可跑的最小样例库
 tests/          smoke / status / lint / explain / api / help / contract / watch / client
                 / tier / render / bridge / store / calls / calls-read / gateway
+                / evidence-tier
 tests/local/    本机私有的评测集与回归基线（query 与基线文件不入仓库，只留 *.example）
 tests/support/  测试用小工具（quiet-ledger：把账本重定向到临时目录，别写进你的调用记录）
 ```
 
 ```bash
-npm test                                           # 跑样例库，不需要本地知识库（34 个文件，含新增的 section-locate）
+npm test                                           # 跑样例库，不需要本地知识库（35 个文件，含新增的 section-locate、evidence-tier）
 node bin/cli.mjs search 上下文 --root=examples/sample-wiki
 WIKI_ROOT="/path/your/wiki" node tests/smoke.mjs   # 拿自己的库跑通就行（不校验答案）
 WIKI_ROOT="/path/your/wiki" node tests/local/recall.mjs   # 质量评测：Recall@5 / Top-1 / MRR（低于 floor 退 2）
