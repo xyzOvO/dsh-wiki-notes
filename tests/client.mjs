@@ -233,6 +233,26 @@ if (source.includes("'观察 ' + pair.observe_id")) {
 }
 console.log('✓ 配对视图不再显示观察流水号')
 
+// ---- 原文层目录设置：后端 /save-raw-root 早有路由，前端必须有入口，否则功能半吊子 ----
+// 这组守卫专门防「后端有、前端没」的回退 —— README 承诺了「设置页原文层目录一栏」。
+const rawRootGuards = [
+  ['rawDraft 独立草稿态', 'var rawDraftTuple = useState(null)'],
+  ['刷新时只在首次初始化原文层草稿', "(data.rawRoot || '')"],
+  ['有独立的保存 handler', 'function onSaveRaw()'],
+  ['保存走 /save-raw-root 路由', "apiPost('/save-raw-root', { rawRoot: target })"],
+  ['env 覆盖要说清（保存盖不过环境变量）', '已保存，但环境变量 DSH_WIKI_RAW_ROOT 正在覆盖它：'],
+  ['留空等于关闭，给出明确回执', "'已关闭原文层线索回指。'"],
+  ['草稿变更才亮保存按钮', '!rawChanged'],
+  ['入口卡片标题', "'原文层目录（可选）'"],
+  ['标「线索回指」而非「检索命中」', "'线索回指'"],
+  ['说清线索不算命中、引用前核对原文', '提纯层零命中时，去这个目录按词频找相关原文'],
+  ['输入框 aria-label Point 到留空关闭', '原文层目录路径（留空则关闭线索回指）'],
+]
+for (const [label, needle] of rawRootGuards) {
+  if (!source.includes(needle)) throw new Error(`原文层设置缺项：${label}（找不到 ${needle}）`)
+  console.log('✓ 原文层设置守卫:', label)
+}
+
 console.log('✓ CSS 已注入，长度:', (styleNodes.get('dsh-wiki-notes-styles')?.textContent ?? '').length)
 console.log('✓ effect 清理函数数量:', cleanups.length)
 for (const item of cleanups) {

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { loadCorpus } from '../lib/corpus.js'
 import { run } from '../lib/engine.js'
-import { resolveWikiRoot } from '../lib/config.js'
+import { resolveWikiRoot, readRawRootConfig } from '../lib/config.js'
 
 const argv = process.argv.slice(2)
 const command = argv[0] ?? 'search'
@@ -46,7 +46,13 @@ for (let i = 0; i < rest.length; i += 1) {
 }
 
 // fileURLToPath 会处理百分号编码（路径里有空格或中文时 pathname 是 %E4%B8%AD 这种）
-const root = resolveWikiRoot(fileURLToPath(new URL('..', import.meta.url)), flags.root)
+const pluginRoot = fileURLToPath(new URL('..', import.meta.url))
+const root = resolveWikiRoot(pluginRoot, flags.root)
+// raw 全文层线索：只在提纯层零命中时扫，CLI 默认跟随插件配置；显式 `--raw-root` 覆盖，`--no-raw` 关掉。
+// 不传时读配置意味着 CLI 与 DSH 工具看到同一行为，本地验证才有意义。
+const rawRoot = flags['no-raw'] ? '' : (typeof flags['raw-root'] === 'string'
+  ? flags['raw-root']
+  : readRawRootConfig(pluginRoot))
 
 function fmtNumber(value) {
   return value === null || value === undefined ? '-' : String(value)
@@ -62,7 +68,7 @@ async function main() {
     const queries = ['上下文 工程', '记忆 系统', '检索 增强', '微调', '证据 分级', '窗口']
     for (const query of queries) {
       const started = Date.now()
-      const result = run(corpus, { mode: 'search', query, limit: 3 })
+      const result = run(corpus, { mode: 'search', query, limit: 3, rawRoot })
       const names = result.hits.map((hit) => `${hit.name}(${hit.score})`).join('、')
       console.log(`${query.padEnd(14, ' ')} ${String(Date.now() - started).padStart(3)}ms  ${result.hits.length} 命中  ${names}`)
     }
@@ -70,7 +76,7 @@ async function main() {
   }
 
   const started = Date.now()
-  const result = run(corpus, { mode: command, query: positional[0], name: positional[0], type: flags.type, tags: flags.tags, status: flags.status, section: flags.section, limit: flags.limit, pageChars: flags.chars })
+  const result = run(corpus, { mode: command, query: positional[0], name: positional[0], type: flags.type, tags: flags.tags, status: flags.status, section: flags.section, limit: flags.limit, pageChars: flags.chars, rawRoot })
   const queryMs = Date.now() - started
   process.stderr.write(`[查询] ${queryMs}ms\n`)
   console.log(JSON.stringify(result, null, 2))
