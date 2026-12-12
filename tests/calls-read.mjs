@@ -7,7 +7,7 @@
  *   3. 关闭观察 = 连内存都不收。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CALL_FIELDS, createCallLog, normalizeEntry } from '../lib/calls.js'
@@ -52,6 +52,32 @@ ok('写失败才补内存：文件里最后一条之后的不丢', () => {
   const view = log.read({ limit: 5 })
   assert.equal(view.rows[0].query, 'b')
   assert.equal(view.rows.length, 2)
+})
+
+ok('同一秒的多次调用，读两次顺序一致（回归：补内存行曾让同秒顺序反转）', () => {
+  const file = fresh()
+  const TS = '2999-01-01T00:00:00' // 固定同一秒，排除真实时钟干扰
+  const log = createCallLog({ file })
+  // 写入顺序：B 先、A 后，都在同一秒
+  log.record({ ts: TS, tool: 'wiki_recall', mode: 'search', query: 'B', hits: 2, ms: 10 })
+  log.record({ ts: TS, tool: 'wiki_recall', mode: 'search', query: 'A', hits: 1, ms: 20 })
+  const first = log.read({ limit: 10 }).rows.map((r) => r.query)
+  const second = log.read({ limit: 10 }).rows.map((r) => r.query)
+  // 新写在前 = A 先 B 后；连读两次必须稳定
+  assert.deepEqual(first, ['A', 'B'], '第一次读同秒顺序错')
+  assert.deepEqual(second, ['A', 'B'], '第二次读同秒顺序反转了')
+})
+
+ok('文件被裁掉几行后，同秒剩余行顺序仍跟写入时一致', () => {
+  const file = fresh()
+  const TS = '2999-01-01T00:00:00'
+  const log = createCallLog({ file })
+  log.record({ ts: TS, tool: 'wiki_recall', mode: 'search', query: 'B', hits: 2, ms: 10 })
+  log.record({ ts: TS, tool: 'wiki_recall', mode: 'search', query: 'A', hits: 1, ms: 20 })
+  // 模拟外部把文件裁到只剩 B（旧行），A 只活在内存缓冲里
+  writeFileSync(file, JSON.stringify(log.buffer()[0]) + '\n')
+  const rows = log.read({ limit: 10 }).rows.map((r) => r.query)
+  assert.deepEqual(rows, ['A', 'B'], '文件裁行后同秒顺序反了')
 })
 
 ok('关闭观察：连内存缓冲都不收', () => {

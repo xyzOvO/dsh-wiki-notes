@@ -234,12 +234,17 @@ async function probe(base) {
   if (calls.status === 200 && Array.isArray(calls.body?.rows)) {
     const rows = calls.body.rows
     report('PASS', '/calls', `${rows.length} 行 · governance ${calls.body?.governance ? '在' : '缺'}`)
-    const fields = rows[0] ? Object.keys(rows[0]).length : 0
-    report(
-      fields >= 13 || rows.length === 0 ? 'PASS' : 'FAIL',
-      '/calls 字段',
-      rows.length === 0 ? '账本空，无从比对' : `${fields} 个字段（≥13 才是 1.7.0 后的口径）`,
-    )
+    // 空账本不能记 PASS —— 那会把「压根没观察到调用」伪装成「字段口径验证通过」。
+    // 字段无从比对就是 SKIP；/calls 端点本身 200 且有 rows 数组仍算 PASS。
+    if (rows.length === 0) {
+      report('SKIP', '/calls 字段', '账本空，无从比对字段口径；等有真实调用后再验')
+    } else {
+      report(
+        fields >= 13 ? 'PASS' : 'FAIL',
+        '/calls 字段',
+        `${fields} 个字段（≥13 才是 1.7.0 后的口径）`,
+      )
+    }
   } else {
     report('FAIL', '/calls', `HTTP ${calls.status}`)
   }

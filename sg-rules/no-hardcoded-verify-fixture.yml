@@ -1,0 +1,9 @@
+id: no-hardcoded-verify-fixture
+language: JavaScript
+severity: warning
+files:
+  - 'tools/verify-*.mjs'
+message: 验证工具里硬编码了示例库的查询词 —— 换到真实库会误报「引擎挂了」。改成从 tests/local/ab_baseline.json 或配置读取。
+rule:
+  kind: string
+  regex: '萃取率|研磨度'

@@ -84,7 +84,15 @@ let expectedTotal = 0
 let ms = 0
 const misses = []
 
-for (const [query, expected] of Object.entries(queries)) {
+// 空期望条目（没写期望页名）没有可比对的标准答案，直接跳过，不进任何分母。
+// 否则空期望会被算成 Top-1/Top-3 未命中，同时 Recall 白送 1，两头污染整组指标。
+const entries = Object.entries(queries).filter(([, expected]) => {
+  const want = Array.isArray(expected) ? expected : expected == null ? [] : [expected]
+  return want.some((name) => typeof name === 'string' && name.trim() !== '')
+})
+const skipped = Object.keys(queries).length - entries.length
+
+for (const [query, expected] of entries) {
   const started = Date.now()
   const result = search(corpus, query, { limit: 5 })
   ms += Date.now() - started
@@ -97,14 +105,19 @@ for (const [query, expected] of Object.entries(queries)) {
   if (!got.slice(0, 3).some((name) => want.includes(name))) misses.push(`${query} → ${got.slice(0, 3).join(' / ') || '（空）'}`)
 }
 
-const n = Object.keys(queries).length
+const n = entries.length
 const pct = (value) => `${(value * 100).toFixed(0)}%`
-const recall = expectedTotal === 0 ? 1 : recalled / expectedTotal
+const recall = expectedTotal === 0 ? null : recalled / expectedTotal
 
-console.log(`查询 ${n} 条 · 库 ${corpus.stats.pages} 页`)
+if (n === 0) {
+  console.error('查询文件里没有一条带期望页名的有效条目；空期望已全部跳过，无可统计指标。')
+  process.exit(2)
+}
+
+console.log(`查询 ${n} 条${skipped > 0 ? ` · 跳过空期望 ${skipped} 条` : ''} · 库 ${corpus.stats.pages} 页`)
 console.log(`Top-1 一致 ${hit1}/${n}（${pct(hit1 / n)}）`)
 console.log(`Top-3 命中 ${hit3}/${n}（${pct(hit3 / n)}）`)
-console.log(`Recall@5 ${recalled}/${expectedTotal}（${pct(recall)}）`)
+console.log(`Recall@5 ${expectedTotal === 0 ? 'N/A（无期望页名）' : `${recalled}/${expectedTotal}（${pct(recall)}）`}`)
 console.log(`平均 ${(ms / n).toFixed(1)} ms/查询`)
 if (misses.length > 0) {
   console.log('\nTop-3 未命中：')

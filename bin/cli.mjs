@@ -74,6 +74,9 @@ async function main() {
   const queryMs = Date.now() - started
   process.stderr.write(`[查询] ${queryMs}ms\n`)
   console.log(JSON.stringify(result, null, 2))
+  // 参数写错（非法 mode / 空 query / 缺 name）必须让调用方看见非零退出码。
+  // 以前只输出 invalid_input JSON 却 exit 0，脚本和门禁会把「参数错」当成成功。
+  if (result && result.status === 'invalid_input') process.exitCode = 1
 }
 
 main().catch((error) => {

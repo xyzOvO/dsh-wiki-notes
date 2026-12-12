@@ -11,6 +11,13 @@
  *
  * 所以这里量的是「降级标记」和「引擎状态」，不是「有没有返回内容」——
  * 返回内容少可能只是库里没写，引擎死掉才是 bug。
+ * 因此「带回证据」是软提示（warning），不进 PASS/FAIL：异库、空库、冷库
+ * 查不到内容是正常现象，把它当硬门禁会误报 FAIL。
+ *
+ * 查询词不写死任何主题（早先写死咖啡主题词，异库必然查不到）：
+ *   1) --query "..."       显式指定，最高优先
+ *   2) bridge.verifyQuery  仓库配置里为该库指定的探针词
+ *   3) ''                  不预置探针，交给引擎返回全库概览
  *
  * 用法：
  *   node tools/verify-bridge.mjs                 # 用仓库里的 wiki-notes.config.json
@@ -22,7 +29,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { runBridge, isObserveResult } from '../lib/bridge.js'
 
@@ -36,10 +43,6 @@ function argOf(name, fallback) {
   return next === undefined || next.startsWith('--') ? true : next
 }
 
-const query = typeof argOf('query', '') === 'string' && argOf('query', '') !== '' ? argOf('query', '') : '萃取率 研磨度'
-const asJson = argOf('json', false) === true
-const withObserveLog = argOf('observe-log', false) === true
-
 function readConfig() {
   const file = path.join(pluginRoot, 'wiki-notes.config.json')
   let raw = {}
@@ -51,75 +54,143 @@ function readConfig() {
   const bridge = raw?.bridge ?? {}
   if (!bridge.python) throw new Error('wiki-notes.config.json 里没有 bridge.python')
   if (!bridge.toolsRoot) throw new Error('wiki-notes.config.json 里没有 bridge.toolsRoot')
-  return bridge
+  return {
+    bridge,
+    verifyQuery: typeof raw?.verifyQuery === 'string' ? raw.verifyQuery : '',
+  }
 }
 
-/** 和 lib/index.js 的 callBridge 传的 env 保持一致 —— 差一个变量就是差一个 bug。 */
-function envFor(bridge) {
+/** 查询词来源，方便测试和 JSON 输出自证：不藏魔数。 */
+export function resolveQuery({ cli, config }) {
+  if (typeof cli === 'string' && cli !== '') return { query: cli, source: 'cli' }
+  if (typeof config === 'string' && config !== '') return { query: config, source: 'config' }
+  return { query: '', source: 'none' }
+}
+
+/**
+ * 纯函数：把一次 context 结果判成 checks + warnings。
+ * 只判引擎存活 / 降级标记；证据条数只作软提示，不进 failed。
+ * @param {{ok:boolean, ms?:number, data?:object, error?:object}} context
+ */
+export function evaluateContext(context) {
+  const checks = []
+  const warnings = []
+  const check = (name, ok, detail) => checks.push({ name, ok: ok === true, detail: detail ?? '' })
+
+  check(
+    'context 调用成功',
+    context?.ok === true,
+    context?.ok
+      ? String(context.ms ?? '') + 'ms'
+      : (context?.error?.error?.code ?? '') + ' ' + (context?.error?.error?.message ?? ''),
+  )
+
+  const data = context?.ok ? (context.data ?? {}) : {}
+  const engines = data.engines ?? {}
+  check('engines.search 活着', engines?.search?.status === 'ok',
+    engines?.search ? JSON.stringify(engines.search) : '没有 engines')
+  check(
+    'engines.wiki_recall 活着（这条挂了就是 WIKI_PLUGIN_DIR 没传）',
+    engines?.wiki_recall?.status === 'ok',
+    engines?.wiki_recall ? JSON.stringify(engines.wiki_recall) : '没有 engines.wiki_recall',
+  )
+  check(
+    '没有被标降级',
+    data?.status?.degraded === false,
+    'degraded=' + String(data?.status?.degraded) + ' sources=' + JSON.stringify(data?.status?.degraded_sources ?? []),
+  )
+
+  // 软提示：证据条数取决于库里有没有写这个主题，与引擎是否存活无关。
+  const evidenceCount = Array.isArray(data.evidence) ? data.evidence.length : 0
+  if (evidenceCount === 0) {
+    warnings.push({
+      name: '带回证据（软提示，不计 PASS/FAIL）',
+      detail: '0 条；异库/空库查不到内容是正常的，引擎状态正常即算通过',
+    })
+  } else {
+    check('带回了证据', true, String(evidenceCount) + ' 条')
+  }
+
+  return { checks, warnings }
+}
+
+const asJson = argOf('json', false) === true
+const withObserveLog = argOf('observe-log', false) === true
+const isMain = process.argv[1]
+  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+
+if (isMain) {
+  const config = readConfig()
+  const { bridge, verifyQuery } = config
+  const { query, source: querySource } = resolveQuery({
+    cli: argOf('query', ''),
+    config: verifyQuery,
+  })
   const env = { WIKI_PLUGIN_DIR: pluginRoot }
   if (withObserveLog && bridge.observeLog) env.WIKI_OBSERVE_LOG = bridge.observeLog
-  return env
+
+  const checks = []
+  const context = await runBridge({
+    command: 'context',
+    payload: { query, engine: 'both' },
+    python: bridge.python,
+    toolsRoot: bridge.toolsRoot,
+    timeoutMs: bridge.timeoutMs ?? 120000,
+    env,
+    pluginVersion: 'verify-bridge',
+  })
+
+  const contextResult = evaluateContext(context)
+  checks.push(...contextResult.checks)
+
+  // observe 只读，不会污染账本；顺带验证 isObserveResult 这道闸门还认得真返回值。
+  const observe = await runBridge({
+    command: 'observe',
+    payload: { days: 7 },
+    python: bridge.python,
+    toolsRoot: bridge.toolsRoot,
+    timeoutMs: bridge.timeoutMs ?? 120000,
+    env,
+    pluginVersion: 'verify-bridge',
+  })
+  const observeOk = observe.ok === true
+  checks.push({
+    name: 'observe 调用成功',
+    ok: observeOk,
+    detail: observeOk ? String(observe.ms ?? '') + 'ms' : (observe.error?.error?.code ?? ''),
+  })
+  const isObserve = isObserveResult(observe.data) === true
+  checks.push({
+    name: 'observe 回的是观察统计（isObserveResult 认）',
+    ok: isObserve,
+    detail: isObserve ? '' : JSON.stringify(observe.data)?.slice(0, 160) ?? '',
+  })
+
+  const passed = checks.filter((item) => item.ok).length
+  const failed = checks.length - passed
+
+  if (asJson) {
+    console.log(JSON.stringify({
+      query,
+      query_source: querySource,
+      env: Object.keys(env),
+      passed,
+      failed,
+      checks,
+      warnings: contextResult.warnings,
+    }, null, 2))
+  } else {
+    console.log('[verify-bridge] 查询：' + (query === '' ? '（未指定，交给引擎返回全库概览）' : query) + '  来源：' + querySource)
+    console.log('[verify-bridge] 插件目录：' + pluginRoot)
+    console.log('[verify-bridge] 传给桥的 env：' + Object.keys(env).join(', '))
+    for (const item of checks) {
+      console.log((item.ok ? '  PASS ' : '  FAIL ') + item.name + (item.detail === '' ? '' : '  (' + item.detail + ')'))
+    }
+    for (const warning of contextResult.warnings) {
+      console.log('  WARN ' + warning.name + (warning.detail === '' ? '' : '  (' + warning.detail + ')'))
+    }
+    console.log('[verify-bridge] ' + passed + '/' + checks.length + ' 通过' + (failed === 0 ? '' : '，' + failed + ' 项失败'))
+  }
+
+  process.exit(failed === 0 ? 0 : 1)
 }
-
-const checks = []
-function check(name, ok, detail) {
-  checks.push({ name, ok: ok === true, detail: detail ?? '' })
-}
-
-const bridge = readConfig()
-const env = envFor(bridge)
-
-const context = await runBridge({
-  command: 'context',
-  payload: { query, engine: 'both' },
-  python: bridge.python,
-  toolsRoot: bridge.toolsRoot,
-  timeoutMs: bridge.timeoutMs ?? 120000,
-  env,
-  pluginVersion: 'verify-bridge',
-})
-
-check('context 调用成功', context.ok === true, context.ok ? String(context.ms) + 'ms' : (context.error?.error?.code ?? '') + ' ' + (context.error?.error?.message ?? ''))
-
-const data = context.ok ? (context.data ?? {}) : {}
-const engines = data.engines ?? {}
-check('engines.search 活着', engines?.search?.status === 'ok', engines?.search ? JSON.stringify(engines.search) : '没有 engines')
-check(
-  'engines.wiki_recall 活着（这条挂了就是 WIKI_PLUGIN_DIR 没传）',
-  engines?.wiki_recall?.status === 'ok',
-  engines?.wiki_recall ? JSON.stringify(engines.wiki_recall) : '没有 engines.wiki_recall',
-)
-check(
-  '没有被标降级',
-  data?.status?.degraded === false,
-  'degraded=' + String(data?.status?.degraded) + ' sources=' + JSON.stringify(data?.status?.degraded_sources ?? []),
-)
-check('带回了证据', Array.isArray(data.evidence) && data.evidence.length > 0, String(Array.isArray(data.evidence) ? data.evidence.length : 0) + ' 条')
-
-// observe 只读，不会污染账本；顺带验证 isObserveResult 这道闸门还认得真返回值。
-const observe = await runBridge({
-  command: 'observe',
-  payload: { days: 7 },
-  python: bridge.python,
-  toolsRoot: bridge.toolsRoot,
-  timeoutMs: bridge.timeoutMs ?? 120000,
-  env,
-  pluginVersion: 'verify-bridge',
-})
-check('observe 调用成功', observe.ok === true, observe.ok ? String(observe.ms) + 'ms' : (observe.error?.error?.code ?? ''))
-check('observe 回的是观察统计（isObserveResult 认）', isObserveResult(observe.data) === true, isObserveResult(observe.data) === true ? '' : JSON.stringify(observe.data)?.slice(0, 160))
-
-const passed = checks.filter((item) => item.ok).length
-const failed = checks.length - passed
-
-if (asJson) {
-  console.log(JSON.stringify({ query, env: Object.keys(env), passed, failed, checks }, null, 2))
-} else {
-  console.log('[verify-bridge] 查询：' + query)
-  console.log('[verify-bridge] 插件目录：' + pluginRoot)
-  console.log('[verify-bridge] 传给桥的 env：' + Object.keys(env).join(', '))
-  for (const item of checks) console.log((item.ok ? '  PASS ' : '  FAIL ') + item.name + (item.detail === '' ? '' : '  (' + item.detail + ')'))
-  console.log('[verify-bridge] ' + passed + '/' + checks.length + ' 通过' + (failed === 0 ? '' : '，' + failed + ' 项失败'))
-}
-
-process.exit(failed === 0 ? 0 : 1)

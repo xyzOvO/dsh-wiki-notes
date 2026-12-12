@@ -301,7 +301,35 @@ ok('readPairs 把不可用 verify 记为一轮并带原因', () => {
   const rounds = pairs[0].verify_rounds
   assert.equal(rounds.length, 1)
   assert.equal(rounds[0].status, 'context_missing')
+  assert.equal(rounds[0].effective, false, '不可用轮次不参与收敛')
+  assert.ok(rounds[0].unusable_reason, '不可用轮次带原因')
   assert.equal(pairs[0].converged, false)
+})
+
+// 17b. 收敛口径一致：不可用尾轮被排除，两处按同一批有效轮次判定
+ok('readPairs 与 stats.convergence 同口径：不可用尾轮不参与收敛判定', () => {
+  const { gov, advance } = makeGov()
+  gov.recordContext(ctx('ctx_PAIR4'))
+  gov.recordVerify('ctx_PAIR4', verify('violations_found', { violations: [{ type: 'fabricated_quote' }] }))
+  advance(1000)
+  gov.recordVerify('ctx_PAIR4', verify('ok'))
+  advance(1000)
+  gov.recordVerify('ctx_PAIR4', verify('context_missing', { error: { code: 'E_CONTEXT_NOT_FOUND' } }))
+  const stats = gov.stats({ days: 7 })
+  const pair = gov.readPairs({ limit: 20 }).find((p) => p.context_id === 'ctx_PAIR4')
+  // 核心回归：两处对同一条链给出一致的收敛结论
+  assert.equal(
+    pair.converged,
+    stats.convergence.converged === 1,
+    'readPairs 与 stats.convergence 口径不一致',
+  )
+  assert.equal(pair.converged, true, '尾轮 context_missing 是调用级排除，不该把已收敛的链改判未收敛')
+  assert.equal(stats.convergence.converged, 1)
+  const effectiveRounds = pair.verify_rounds.filter((r) => r.effective)
+  assert.equal(effectiveRounds.length, 2)
+  assert.equal(effectiveRounds[1].status, 'ok')
+  assert.equal(pair.verify_rounds.length, 3, '不可用轮次仍展示，保持透明')
+  assert.equal(pair.verify_rounds[2].effective, false)
 })
 
 // 18. limit 截断 + 新 context 在前
