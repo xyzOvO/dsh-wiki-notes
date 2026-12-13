@@ -239,6 +239,7 @@ async function probe(base) {
     if (rows.length === 0) {
       report('SKIP', '/calls 字段', '账本空，无从比对字段口径；等有真实调用后再验')
     } else {
+      const fields = Object.keys(rows[0] ?? {}).length
       report(
         fields >= 13 ? 'PASS' : 'FAIL',
         '/calls 字段',

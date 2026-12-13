@@ -50,3 +50,6 @@ tests/local/_*.mjs
 
 # dev-check 本机体检报告（带绝对路径和时间戳，机器本地产物）
 .dev-check/
+
+# 增量索引的扫描缓存 manifest：机器本地产物，每个库一份，绝不进仓库
+.scan-cache-*.json
